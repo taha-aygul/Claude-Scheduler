@@ -55,7 +55,7 @@ except Exception:
 CREATE_NEW_CONSOLE = 0x00000010
 CREATE_NO_WINDOW = 0x08000000
 
-APP_VERSION = "0.1.1"
+APP_VERSION = "0.1.2"
 
 # ---- Renk paleti ------------------------------------------------------------
 PURPLE = "#7C3AED"
