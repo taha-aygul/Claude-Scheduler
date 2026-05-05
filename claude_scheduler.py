@@ -764,14 +764,40 @@ def cmd_migrate():
 
 
 def _launch_gui(start_in_tray: bool = False):
+    """GUI'yi (gerekirse tray modunda) tek-instance kontrolüyle başlat.
+    Eğer zaten çalışan bir instance varsa onun penceresini göstermeye sinyal
+    gönder ve hemen çık."""
+    setup_logging()
+    try:
+        from single_instance import SingleInstance
+    except Exception:
+        SingleInstance = None  # type: ignore
+
+    si = None
+    if SingleInstance is not None and sys.platform == "win32":
+        si = SingleInstance()
+        if not si.acquire():
+            # Bir başka instance zaten çalışıyor — pencereyi göstermesi için sinyal at
+            logging.info("Another instance running — signalling show-window and exiting.")
+            try:
+                SingleInstance.signal_show_window()
+            except Exception:
+                logging.exception("signal_show_window failed")
+            return 0
+
     try:
         from claude_gui import run_gui
-        run_gui(start_in_tray=start_in_tray)
+        run_gui(start_in_tray=start_in_tray, single_instance=si)
         return 0
     except Exception:
-        setup_logging()
         logging.exception("GUI failed to launch")
         return 1
+    finally:
+        if si is not None:
+            try:
+                si.release()
+            except Exception:
+                pass
 
 
 # ---- Giriş noktası ----------------------------------------------------------

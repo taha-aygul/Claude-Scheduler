@@ -3,7 +3,7 @@
 ; Output: dist\ClaudeScheduler-Setup.exe
 
 #define MyAppName "Claude Scheduler"
-#define MyAppVersion "0.1.2"
+#define MyAppVersion "0.1.3"
 #define MyAppPublisher "Claude Scheduler"
 #define MyAppExeName "claude_scheduler.exe"
 
@@ -18,7 +18,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=dist
-OutputBaseFilename=ClaudeScheduler-Setup-v0.1.2
+OutputBaseFilename=ClaudeScheduler-Setup-v0.1.3
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

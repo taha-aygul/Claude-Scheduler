@@ -26,6 +26,7 @@ python -m PyInstaller --onefile --noconsole ^
   --hidden-import claude_tray ^
   --hidden-import claude_gui ^
   --hidden-import ui_automation ^
+  --hidden-import single_instance ^
   --hidden-import i18n ^
   --hidden-import pystray ^
   --hidden-import pystray._win32 ^

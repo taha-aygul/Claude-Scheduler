@@ -55,7 +55,7 @@ except Exception:
 CREATE_NEW_CONSOLE = 0x00000010
 CREATE_NO_WINDOW = 0x08000000
 
-APP_VERSION = "0.1.2"
+APP_VERSION = "0.1.3"
 
 # ---- Renk paleti ------------------------------------------------------------
 PURPLE = "#7C3AED"
@@ -1785,9 +1785,29 @@ class SchedulerApp:
             pass
 
 
-def run_gui(start_in_tray: bool = False):
+def run_gui(start_in_tray: bool = False, single_instance=None):
+    """GUI'yi başlat.
+
+    single_instance: SingleInstance objesi (opsiyonel). Verilirse, ikinci instance
+    açıldığında SetEvent ile gelen "show window" sinyalini dinler ve pencereyi
+    deiconify eder.
+    """
     load_config()
     app = SchedulerApp(start_in_tray=start_in_tray)
+
+    if single_instance is not None and getattr(single_instance, "is_first_instance", False):
+        def _on_show_request():
+            # Background thread → tkinter main thread
+            try:
+                app.root.after(0, app._show_window)
+            except Exception:
+                logging.exception("scheduling show window failed")
+
+        try:
+            single_instance.listen_show_requests(_on_show_request)
+        except Exception:
+            logging.exception("listen_show_requests setup failed")
+
     try:
         app.root.mainloop()
     finally:
