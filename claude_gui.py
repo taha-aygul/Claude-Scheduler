@@ -23,6 +23,7 @@ import webbrowser
 import tkinter as tk
 from tkinter import messagebox, filedialog
 from pathlib import Path
+from datetime import datetime, timedelta
 
 import customtkinter as ctk
 
@@ -42,6 +43,7 @@ from claude_scheduler import (
     is_scheduled_task_registered, task_scheduler_name, validate_time, new_task_id,
     cleanup_legacy_tasks, run_task_by_id, run_all_open_tasks,
     find_claude_account_info, is_tray_autostart_enabled, setup_logging,
+    is_claude_recently_active, estimate_session_reset_seconds, find_missed_tasks,
 )
 import logging
 
@@ -55,7 +57,7 @@ except Exception:
 CREATE_NEW_CONSOLE = 0x00000010
 CREATE_NO_WINDOW = 0x08000000
 
-APP_VERSION = "0.1.3"
+APP_VERSION = "0.1.4"
 
 # ---- Renk paleti ------------------------------------------------------------
 PURPLE = "#7C3AED"
@@ -202,6 +204,238 @@ class Splash(ctk.CTkToplevel):
             font=("Segoe UI", 10),
             text_color=TEXT_DIM,
         ).pack()
+
+
+# ---- Usage Panel (sağ alt köşe mini widget) -------------------------------
+class UsagePanel(ctk.CTkToplevel):
+    """Sağ alt köşede yer alan, always-on-top, başlıksız mini panel.
+
+    Bilgileri:
+      - Claude session aktif mi (mtime heuristic)
+      - Tahmini 5h reset (en son aktiviteye 5h ekle)
+      - Son task run (zaman + outcome)
+      - Sıradaki task (zaman + ad)
+
+    NOT: Anthropic'in gerçek `5-hour limit %` rakamlarına dışarıdan API
+    erişimimiz yok — bu panel kendi tespitlerimize dayanır, indikatif.
+    """
+
+    WIDTH = 300
+    HEIGHT = 180
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.title(t("gui_usage_panel_title"))
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(fg_color=SURFACE_DARK)
+
+        self._position_bottom_right()
+        self._build()
+
+        # Drag support
+        self._drag_offset = (0, 0)
+        self.bind("<ButtonPress-1>", self._on_drag_start)
+        self.bind("<B1-Motion>", self._on_drag_move)
+
+        # Periodic refresh
+        self._refresh()
+
+    def _position_bottom_right(self):
+        try:
+            self.update_idletasks()
+            sw = self.winfo_screenwidth()
+            sh = self.winfo_screenheight()
+            x = sw - self.WIDTH - 24
+            y = sh - self.HEIGHT - 64  # taskbar üstü
+            self.geometry(f"{self.WIDTH}x{self.HEIGHT}+{x}+{y}")
+        except Exception:
+            pass
+
+    def _build(self):
+        # Header row: title + close button
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=10, pady=(8, 4))
+        ctk.CTkLabel(
+            header, text=t("gui_usage_panel_title"),
+            font=("Segoe UI", 11, "bold"), text_color=PURPLE, anchor="w",
+        ).pack(side="left")
+        ctk.CTkButton(
+            header, text="✕", width=22, height=22, corner_radius=11,
+            fg_color="transparent", hover_color="#374151",
+            text_color=TEXT_DIM, font=("Segoe UI", 11),
+            command=self._close,
+        ).pack(side="right")
+
+        # Active session indicator
+        self.session_dot = ctk.CTkLabel(
+            self, text="●", font=("Segoe UI", 14), width=18,
+        )
+        self.session_label = ctk.CTkLabel(
+            self, text="...", font=("Segoe UI", 11), anchor="w",
+        )
+        # Use a row frame for dot + label
+        row1 = ctk.CTkFrame(self, fg_color="transparent")
+        row1.pack(fill="x", padx=12, pady=2)
+        self.session_dot.pack(in_=row1, side="left", padx=(0, 6))
+        self.session_label.pack(in_=row1, side="left", fill="x", expand=True)
+
+        # Reset estimate
+        self.reset_label = ctk.CTkLabel(
+            self, text="", font=("Segoe UI", 10), text_color=TEXT_DIM,
+            anchor="w",
+        )
+        self.reset_label.pack(fill="x", padx=12, pady=(0, 6))
+
+        # Divider
+        ctk.CTkFrame(self, fg_color="#2A2640", height=1).pack(fill="x", padx=12, pady=4)
+
+        # Last run
+        ctk.CTkLabel(
+            self, text=t("gui_usage_last_run"),
+            font=("Segoe UI", 9, "bold"), text_color=TEXT_DIM, anchor="w",
+        ).pack(fill="x", padx=12)
+        self.last_run_label = ctk.CTkLabel(
+            self, text="—", font=("Segoe UI", 10), anchor="w",
+        )
+        self.last_run_label.pack(fill="x", padx=12, pady=(0, 4))
+
+        # Next run
+        ctk.CTkLabel(
+            self, text=t("gui_usage_next_run"),
+            font=("Segoe UI", 9, "bold"), text_color=TEXT_DIM, anchor="w",
+        ).pack(fill="x", padx=12)
+        self.next_run_label = ctk.CTkLabel(
+            self, text="—", font=("Segoe UI", 10), anchor="w",
+        )
+        self.next_run_label.pack(fill="x", padx=12, pady=(0, 4))
+
+    def _refresh(self):
+        try:
+            cfg = load_config()
+            lookback = float(cfg.get("active_lookback_hours", 4))
+            active, latest_mt = is_claude_recently_active(within_hours=lookback)
+
+            if active:
+                self.session_dot.configure(text_color=SUCCESS)
+                self.session_label.configure(
+                    text=t("gui_usage_session_active"),
+                    text_color="#A7F3D0",
+                )
+                remaining = estimate_session_reset_seconds(latest_mt)
+                if remaining is not None:
+                    self.reset_label.configure(
+                        text=t("gui_usage_reset_in", _format_duration(remaining)),
+                    )
+                else:
+                    self.reset_label.configure(text="")
+            else:
+                self.session_dot.configure(text_color=TEXT_DIM)
+                self.session_label.configure(
+                    text=t("gui_usage_session_idle"),
+                    text_color=TEXT_DIM,
+                )
+                self.reset_label.configure(
+                    text=t("gui_usage_reset_idle"),
+                )
+
+            # Last run (across all tasks: en son last_run_at)
+            tasks = cfg.get("tasks", [])
+            last_run_pair = None  # (datetime, task)
+            for t_ in tasks:
+                lr = t_.get("last_run_at", "")
+                if not lr:
+                    continue
+                try:
+                    dt = datetime.fromisoformat(lr)
+                    if last_run_pair is None or dt > last_run_pair[0]:
+                        last_run_pair = (dt, t_)
+                except ValueError:
+                    continue
+            if last_run_pair:
+                dt, t_ = last_run_pair
+                outcome = t_.get("last_run_outcome", "")
+                outcome_dot = {
+                    "ok": "✓",
+                    "skipped_active": "○",
+                    "not_logged_in": "⚠",
+                    "error": "✗",
+                }.get(outcome, "·")
+                self.last_run_label.configure(
+                    text=f"{outcome_dot} {t_.get('name','?')} — "
+                         f"{dt.strftime('%H:%M')}",
+                )
+            else:
+                self.last_run_label.configure(text="—")
+
+            # Next run (en yakın enabled task'in saati — bugün geçmişse yarın varsayar)
+            now = datetime.now()
+            best = None  # (when_dt, task)
+            for t_ in tasks:
+                if not t_.get("enabled", True):
+                    continue
+                tstr = t_.get("time", "")
+                if ":" not in tstr:
+                    continue
+                try:
+                    hh, mm = map(int, tstr.split(":"))
+                except ValueError:
+                    continue
+                today_at = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                if today_at <= now:
+                    today_at = today_at + timedelta(days=1)
+                if best is None or today_at < best[0]:
+                    best = (today_at, t_)
+            if best:
+                when_dt, t_ = best
+                delta = when_dt - now
+                secs = max(0, int(delta.total_seconds()))
+                self.next_run_label.configure(
+                    text=f"{t_.get('name','?')} — "
+                         f"{when_dt.strftime('%H:%M')} (in {_format_duration(secs)})",
+                )
+            else:
+                self.next_run_label.configure(text="—")
+        except Exception:
+            logging.exception("UsagePanel refresh failed")
+
+        # Re-schedule in 30s
+        try:
+            self.after(30000, self._refresh)
+        except Exception:
+            pass
+
+    def _on_drag_start(self, event):
+        self._drag_offset = (event.x_root - self.winfo_x(),
+                             event.y_root - self.winfo_y())
+
+    def _on_drag_move(self, event):
+        x = event.x_root - self._drag_offset[0]
+        y = event.y_root - self._drag_offset[1]
+        self.geometry(f"+{x}+{y}")
+
+    def _close(self):
+        # Settings'i de güncelle ki bir daha açılışta gelmesin
+        try:
+            cfg = load_config()
+            cfg["show_usage_panel"] = False
+            save_config(cfg)
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+
+def _format_duration(seconds: float) -> str:
+    """Saniyeyi 'Xh Ym' / 'Ym' formatına çevirir."""
+    seconds = max(0, int(seconds))
+    h, rem = divmod(seconds, 3600)
+    m = rem // 60
+    if h > 0:
+        return f"{h}h {m}m"
+    return f"{m}m"
 
 
 # ---- Jelly Mascot -----------------------------------------------------------
@@ -1021,7 +1255,37 @@ class SettingsPage(ctk.CTkFrame):
         ctk.CTkSwitch(
             bv, text=t("gui_settings_wake_label"),
             variable=self.wake_var, progress_color=PURPLE,
-        ).pack(anchor="w", padx=18, pady=(8, 12))
+        ).pack(anchor="w", padx=18, pady=(8, 4))
+
+        self.catch_up_var = tk.BooleanVar(value=self.cfg.get("enable_catch_up", True))
+        ctk.CTkSwitch(
+            bv, text=t("gui_settings_catch_up_label"),
+            variable=self.catch_up_var, progress_color=PURPLE,
+        ).pack(anchor="w", padx=18, pady=4)
+
+        self.skip_active_var = tk.BooleanVar(value=self.cfg.get("skip_if_active_session", True))
+        ctk.CTkSwitch(
+            bv, text=t("gui_settings_skip_active_label"),
+            variable=self.skip_active_var, progress_color=PURPLE,
+        ).pack(anchor="w", padx=18, pady=4)
+
+        # Lookback hours row
+        lookback_row = ctk.CTkFrame(bv, fg_color="transparent")
+        lookback_row.pack(fill="x", padx=36, pady=(0, 4))
+        ctk.CTkLabel(
+            lookback_row, text=t("gui_settings_lookback_hours"),
+            font=("Segoe UI", 10), text_color=TEXT_DIM, anchor="w",
+        ).pack(side="left", padx=(0, 8))
+        self.lookback_var = tk.StringVar(value=str(self.cfg.get("active_lookback_hours", 4)))
+        ctk.CTkEntry(
+            lookback_row, textvariable=self.lookback_var, width=50,
+        ).pack(side="left")
+
+        self.usage_panel_var = tk.BooleanVar(value=self.cfg.get("show_usage_panel", False))
+        ctk.CTkSwitch(
+            bv, text=t("gui_settings_usage_panel_label"),
+            variable=self.usage_panel_var, progress_color=PURPLE,
+        ).pack(anchor="w", padx=18, pady=(4, 12))
 
         # Advanced
         ad = self._section(scroll, t("gui_settings_section_advanced"))
@@ -1092,8 +1356,29 @@ class SettingsPage(ctk.CTkFrame):
         cfg["language"] = self.lang_var.get()
         cfg["wake_computer"] = self.wake_var.get()
         cfg["claude_command"] = self.claude_path_var.get().strip()
+        cfg["enable_catch_up"] = self.catch_up_var.get()
+        cfg["skip_if_active_session"] = self.skip_active_var.get()
+        try:
+            cfg["active_lookback_hours"] = max(1, int(float(self.lookback_var.get())))
+        except (TypeError, ValueError):
+            cfg["active_lookback_hours"] = 4
+        prev_panel = cfg.get("show_usage_panel", False)
+        cfg["show_usage_panel"] = self.usage_panel_var.get()
         save_config(cfg)
         set_lang(cfg["language"])
+
+        # Usage panel toggle uyguluyoruz
+        if cfg["show_usage_panel"] and not prev_panel:
+            try:
+                self.app._open_usage_panel()
+            except Exception:
+                logging.exception("open usage panel failed")
+        elif (not cfg["show_usage_panel"]) and prev_panel:
+            try:
+                self.app._close_usage_panel()
+            except Exception:
+                logging.exception("close usage panel failed")
+
         self.save_status.configure(text=t("gui_settings_saved"))
         self.after(3000, lambda: self.save_status.configure(text=""))
 
@@ -1370,6 +1655,12 @@ class SchedulerApp:
         self.root.after(300, self._kick_auto_verify)
         # Log tail polling
         self.root.after(1000, self._poll_log)
+        # Catch-up missed tasks (GUI ilk açıldığında bir kere)
+        self.root.after(2500, self._run_catch_up)
+        # Usage panel (kullanıcı settings'te aktif ettiyse)
+        cfg_now = load_config()
+        if cfg_now.get("show_usage_panel", False):
+            self.root.after(1500, self._open_usage_panel)
 
     # ---- UI build -----------------------------------------------------------
     def _build_ui(self):
@@ -1763,6 +2054,53 @@ class SchedulerApp:
             self.root.focus_force()
         except Exception:
             pass
+
+    # ---- Catch-up + Usage Panel --------------------------------------------
+    def _run_catch_up(self):
+        """GUI start sonrası, scheduled saati geçip bugün çalışmamış görevleri tetikle."""
+        cfg = load_config()
+        if not cfg.get("enable_catch_up", True):
+            return
+        try:
+            missed = find_missed_tasks()
+        except Exception:
+            logging.exception("find_missed_tasks failed")
+            return
+        if not missed:
+            return
+        logging.info("Catch-up: firing %d missed task(s): %s", len(missed), missed)
+
+        def fire_all():
+            for tid in missed:
+                try:
+                    run_task_by_id(tid)
+                except Exception:
+                    logging.exception("Catch-up run_task_by_id failed for %s", tid)
+
+        threading.Thread(target=fire_all, daemon=True,
+                         name="catch-up-runner").start()
+
+    def _open_usage_panel(self):
+        if getattr(self, "usage_panel", None) is not None:
+            try:
+                self.usage_panel.deiconify()
+                self.usage_panel.lift()
+                return
+            except Exception:
+                pass
+        try:
+            self.usage_panel = UsagePanel(self.root)
+        except Exception:
+            logging.exception("UsagePanel failed to open")
+            self.usage_panel = None
+
+    def _close_usage_panel(self):
+        if getattr(self, "usage_panel", None) is not None:
+            try:
+                self.usage_panel.destroy()
+            except Exception:
+                pass
+            self.usage_panel = None
 
     def _real_quit(self):
         if self._quitting:

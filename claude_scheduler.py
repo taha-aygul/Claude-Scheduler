@@ -55,11 +55,15 @@ DEFAULT_CONFIG = {
     "language": "en",
     "wake_computer": True,
     "claude_command": "",
-    "appearance_mode": "dark",         # "dark" | "light" | "system"
-    "color_theme": "blue",              # customtkinter renk teması
-    "auth_verified": False,             # son test'te login OK mu
-    "tray_minimize_notice_shown": False,  # X'e ilk basınca bildirim gösterildi mi
-    "tasks": [],                        # çoklu görev listesi
+    "appearance_mode": "dark",          # "dark" | "light" | "system"
+    "color_theme": "blue",               # customtkinter renk teması
+    "auth_verified": False,              # son test'te login OK mu
+    "tray_minimize_notice_shown": False, # X'e ilk basınca bildirim gösterildi mi
+    "skip_if_active_session": True,      # Claude son N saatte kullanıldıysa task'ı atla
+    "active_lookback_hours": 4,          # "aktif" sayma penceresi
+    "enable_catch_up": True,             # GUI açılışında kaçırılmış görevleri tetikle
+    "show_usage_panel": False,           # Mini sağ alt köşe paneli göster
+    "tasks": [],                         # çoklu görev listesi
 }
 
 DEFAULT_TASK = {
@@ -75,6 +79,9 @@ DEFAULT_TASK = {
     "days_of_week": [0, 1, 2, 3, 4, 5, 6],  # Mon=0..Sun=6 (only for weekly)
     "day_of_month": 1,         # 1-31 (monthly/yearly)
     "month_of_year": 1,        # 1-12 (yearly)
+    # ---- Run tracking ----
+    "last_run_at": "",         # ISO datetime, son başarılı çalışma
+    "last_run_outcome": "",    # "ok" | "skipped_active" | "not_logged_in" | "error"
 }
 
 
@@ -228,6 +235,65 @@ def task_scheduler_name(task_id: str) -> str:
     return TASK_PREFIX + task_id
 
 
+# ---- Aktif Claude oturumu tespiti -----------------------------------------
+def is_claude_recently_active(within_hours: float = 4.0) -> tuple[bool, Optional[float]]:
+    """%APPDATA%\\Claude altındaki session/storage dosyalarını tarar; son
+    `within_hours` içinde değişen herhangi bir dosya varsa Claude aktif sayar.
+
+    Returns: (is_active, latest_mtime) — latest_mtime epoch saniye veya None.
+    """
+    import time
+
+    appdata = os.environ.get("APPDATA", "")
+    if not appdata:
+        return False, None
+    base = Path(appdata) / "Claude"
+    if not base.is_dir():
+        return False, None
+
+    cutoff = time.time() - (within_hours * 3600.0)
+    latest = None
+    # Sadece kullanıcı aktivitesi yansıtması beklenen yerler — log dosyaları
+    # değil, gerçek session içerikleri:
+    candidates = [
+        base / "claude-code-sessions",
+        base / "Local Storage",
+        base / "Session Storage",
+        base / "IndexedDB",
+        base / "Local Agent Mode Sessions",
+        base / "local-agent-mode-sessions",
+    ]
+    for c in candidates:
+        if not c.is_dir():
+            continue
+        try:
+            for p in c.rglob("*"):
+                try:
+                    if not p.is_file():
+                        continue
+                    mt = p.stat().st_mtime
+                    if mt > cutoff:
+                        if latest is None or mt > latest:
+                            latest = mt
+                except (OSError, PermissionError):
+                    continue
+        except (OSError, PermissionError):
+            continue
+    return (latest is not None), latest
+
+
+def estimate_session_reset_seconds(latest_mtime: Optional[float],
+                                    window_hours: float = 5.0) -> Optional[float]:
+    """En son aktivitenin üzerinden 5 saat geçince yeni window açılır varsayımıyla
+    şu an itibarıyla kalan saniyeyi döner. Aktivite yoksa None."""
+    import time
+    if latest_mtime is None:
+        return None
+    elapsed = time.time() - latest_mtime
+    remaining = (window_hours * 3600.0) - elapsed
+    return max(0.0, remaining)
+
+
 # ---- Claude CLI keşfi -------------------------------------------------------
 def find_claude_command(configured: str = "") -> Optional[str]:
     if configured and configured not in ("claude", ""):
@@ -319,9 +385,25 @@ def run_claude_message(message: str, claude_cmd: str, timeout: int = 120) -> dic
     return res
 
 
+def _update_task_run_record(task_id: str, outcome: str):
+    """task'ın last_run_at/last_run_outcome alanlarını güncelle ve config'i kaydet."""
+    cfg = load_config()
+    tasks = cfg.get("tasks", [])
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    for i, t_ in enumerate(tasks):
+        if t_.get("id") == task_id:
+            t_["last_run_at"] = now_iso
+            t_["last_run_outcome"] = outcome
+            tasks[i] = t_
+            break
+    cfg["tasks"] = tasks
+    save_config(cfg)
+
+
 def run_task_by_id(task_id: str) -> int:
     """Bir görevin mesajını Claude'a gönder; returncode benzeri int dön.
-    Task'in 'mode' alanına göre CLI veya Desktop UI automation kullanır."""
+    Task'in 'mode' alanına göre CLI veya Desktop UI automation kullanır.
+    skip_if_active_session=True iken Claude son N saatte aktifse atlar."""
     setup_logging()
     cfg = load_config()
 
@@ -332,6 +414,22 @@ def run_task_by_id(task_id: str) -> int:
     if not task.get("enabled", True):
         logging.info("Task '%s' (%s) is disabled — skipping.", task.get("name"), task_id)
         return 0
+
+    # Skip if active Claude session
+    if cfg.get("skip_if_active_session", True):
+        lookback = float(cfg.get("active_lookback_hours", 4))
+        active, latest = is_claude_recently_active(within_hours=lookback)
+        if active:
+            from datetime import datetime as _dt
+            last_str = ""
+            if latest:
+                last_str = _dt.fromtimestamp(latest).strftime("%Y-%m-%d %H:%M:%S")
+            logging.info(
+                "[task=%s name=%r] Skipping — Claude active recently (last activity: %s, lookback %sh)",
+                task_id, task.get("name"), last_str, lookback,
+            )
+            _update_task_run_record(task_id, "skipped_active")
+            return 0
 
     mode = task.get("mode", "cli")
     message = task.get("message", "")
@@ -365,9 +463,11 @@ def run_task_by_id(task_id: str) -> int:
         result = send_message_to_desktop(message, new_chat=task.get("new_chat", True))
         if result.get("ok"):
             logging.info("[task=%s mode=desktop] Message sent successfully.", task_id)
+            _update_task_run_record(task_id, "ok")
             return 0
         logging.error("[task=%s mode=desktop] Failed: %s",
                       task_id, result.get("error"))
+        _update_task_run_record(task_id, "error")
         return 1
 
     # ---- CLI path (default) ----
@@ -394,11 +494,14 @@ def run_task_by_id(task_id: str) -> int:
         logging.error("[task=%s] " + t("claude_not_logged_in"), task_id)
         cfg["auth_verified"] = False
         save_config(cfg)
+        _update_task_run_record(task_id, "not_logged_in")
         return 1
     if result["ok"]:
         cfg["auth_verified"] = True
         save_config(cfg)
+        _update_task_run_record(task_id, "ok")
         return 0
+    _update_task_run_record(task_id, "error")
     return 1 if result["returncode"] is None else int(result["returncode"])
 
 
@@ -459,6 +562,58 @@ def find_claude_account_info() -> dict:
     except Exception:
         pass
     return info
+
+
+def find_missed_tasks() -> list[str]:
+    """GUI başlangıcında: bugünkü scheduled saati geçmiş ama bugün hiç çalışmamış
+    görevlerin id listesini döner. Sadece daily/weekly desteklenir; monthly/yearly
+    için Windows scheduled task zaten StartWhenAvailable ile catch-up yapar.
+
+    'Bugün çalıştı mı?' kontrolü: last_run_at bugünkü scheduled saatten sonra mı?
+    """
+    cfg = load_config()
+    if not cfg.get("enable_catch_up", True):
+        return []
+
+    now = datetime.now()
+    today = now.date()
+    weekday = now.weekday()  # Mon=0..Sun=6
+    missed: list[str] = []
+
+    for task in cfg.get("tasks", []):
+        if not task.get("enabled", True):
+            continue
+        schedule_type = task.get("schedule_type", "daily")
+        if schedule_type not in ("daily", "weekly"):
+            continue  # monthly/yearly için Windows kendisi yeterli
+
+        if schedule_type == "weekly":
+            allowed_days = task.get("days_of_week", [0, 1, 2, 3, 4, 5, 6])
+            if weekday not in allowed_days:
+                continue
+
+        time_str = task.get("time", "16:00")
+        try:
+            hh, mm = map(int, time_str.split(":"))
+        except (ValueError, TypeError):
+            continue
+        scheduled_today = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if now < scheduled_today:
+            continue  # saat henüz gelmedi
+
+        # last_run_at bugün scheduled saatten sonra mı?
+        last_run = task.get("last_run_at", "")
+        already_ran_today = False
+        if last_run:
+            try:
+                last_dt = datetime.fromisoformat(last_run)
+                if last_dt >= scheduled_today:
+                    already_ran_today = True
+            except ValueError:
+                pass
+        if not already_ran_today:
+            missed.append(task["id"])
+    return missed
 
 
 def run_all_open_tasks() -> int:

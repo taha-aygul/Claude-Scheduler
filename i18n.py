@@ -354,6 +354,21 @@ TRANSLATIONS = {
         "gui_summary_weekly_weekend": "Weekends at %s",
         "gui_summary_monthly": "Day %d of every month at %s",
         "gui_summary_yearly": "%s %d at %s",   # "July" + 15 + "16:00"
+
+        # Settings — catch-up + skip-active + usage panel
+        "gui_settings_catch_up_label": "Run missed tasks at app start (catch-up)",
+        "gui_settings_skip_active_label": "Skip task if Claude was used recently",
+        "gui_settings_lookback_hours": "Lookback (hours):",
+        "gui_settings_usage_panel_label": "Show mini usage panel in bottom-right corner",
+
+        # Usage panel
+        "gui_usage_panel_title": "Claude Scheduler · Usage",
+        "gui_usage_session_active": "Claude session active recently",
+        "gui_usage_session_idle": "No recent Claude activity detected",
+        "gui_usage_reset_in": "Estimated 5h reset in %s",
+        "gui_usage_reset_idle": "Window not currently open",
+        "gui_usage_last_run": "Last run",
+        "gui_usage_next_run": "Next run",
     },
 
     "tr": {
@@ -709,6 +724,21 @@ TRANSLATIONS = {
         "gui_summary_weekly_weekend": "Hafta sonu %s",
         "gui_summary_monthly": "Her ayın %d'inde, saat %s",
         "gui_summary_yearly": "%s ayının %d'i, saat %s",
+
+        # Settings — catch-up + skip-active + usage panel
+        "gui_settings_catch_up_label": "Açılışta kaçırılmış görevleri çalıştır (catch-up)",
+        "gui_settings_skip_active_label": "Claude yakın zamanda kullanıldıysa görevi atla",
+        "gui_settings_lookback_hours": "Bakış penceresi (saat):",
+        "gui_settings_usage_panel_label": "Sağ alt köşede mini kullanım panelini göster",
+
+        # Usage panel
+        "gui_usage_panel_title": "Claude Scheduler · Kullanım",
+        "gui_usage_session_active": "Claude oturumu yakın zamanda aktif",
+        "gui_usage_session_idle": "Yakın zamanda Claude aktivitesi yok",
+        "gui_usage_reset_in": "Tahmini 5h reset: %s",
+        "gui_usage_reset_idle": "Pencere şu an açık değil",
+        "gui_usage_last_run": "Son çalışma",
+        "gui_usage_next_run": "Sıradaki çalışma",
     },
 }
 
